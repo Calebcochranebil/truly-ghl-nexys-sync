@@ -1,0 +1,46 @@
+name: C3 call-stage load
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+concurrency:
+  group: c3-load
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip if finished
+        id: done
+        run: |
+          if [ -f data/C3_DONE ]; then echo "finished=1" >> "$GITHUB_OUTPUT"; else echo "finished=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Decrypt contact names (to runner temp, never committed)
+        if: steps.done.outputs.finished == '0'
+        env:
+          C3_PLAN_KEY: ${{ secrets.C3_PLAN_KEY }}
+        run: |
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 0 --decrypt data/contact_names.jsonl.gpg > "$RUNNER_TEMP/contact_names.jsonl" <<< "$C3_PLAN_KEY"
+      - name: Run writer (stops itself after 5h20m or at the daily-quota floor)
+        if: steps.done.outputs.finished == '0'
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+          C3_NAMES: ${{ runner.temp }}/contact_names.jsonl
+          C3_RATE: "7.5"
+          C3_DAILY_FLOOR: "20000"
+          C3_MAX_SECONDS: "19200"
+        run: python3 c3_write.py
+      - name: Save state
+        if: always() && steps.done.outputs.finished == '0'
+        run: |
+          rm -f "$RUNNER_TEMP/contact_names.jsonl"
+          python3 mark_done.py
+          git config user.name "c3-load-bot"
+          git config user.email "c3-load-bot@users.noreply.github.com"
+          git add data/c3_state.json data/c3_owner_changes_applied.csv data/C3_DONE 2>/dev/null || true
+          git add data/c3_state.json data/c3_owner_changes_applied.csv
+          git commit -m "C3 state after run ${{ github.run_id }}" || echo "no state change"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done

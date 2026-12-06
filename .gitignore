@@ -1,0 +1,5 @@
+run.log
+data/c3_writes_run.jsonl
+*.jsonl
+!data/*.gpg
+__pycache__/
