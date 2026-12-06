@@ -1,8 +1,6 @@
 name: C3 call-stage load
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "17 * * * *"
 concurrency:
   group: c3-load
   cancel-in-progress: false
