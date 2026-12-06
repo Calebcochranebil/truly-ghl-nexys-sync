@@ -1,6 +1,8 @@
 name: C3 call-stage load
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
 concurrency:
   group: c3-load
   cancel-in-progress: false
@@ -38,7 +40,7 @@ jobs:
           python3 mark_done.py
           git config user.name "c3-load-bot"
           git config user.email "c3-load-bot@users.noreply.github.com"
-          git add data/c3_state.json data/c3_owner_changes_applied.csv data/C3_DONE 2>/dev/null || true
-          git add data/c3_state.json data/c3_owner_changes_applied.csv
+          true
+          git add data/c3_state.json data/c3_owner_changes_applied.csv; [ -f data/C3_DONE ] && git add data/C3_DONE || true
           git commit -m "C3 state after run ${{ github.run_id }}" || echo "no state change"
           for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
