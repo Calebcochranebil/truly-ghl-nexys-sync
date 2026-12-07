@@ -1,0 +1,48 @@
+name: GP-6 New Lead history scan (read-only dry run)
+# Manual only. GET/search calls only; writes nothing to GHL. Shards stay well under the shared rate and stop if daily quota < 30k.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include: [{"ch": "Email", "s": "2026-02-26", "e": "2026-03-11", "n": "email-2026-02-26"}, {"ch": "Email", "s": "2026-03-12", "e": "2026-03-25", "n": "email-2026-03-12"}, {"ch": "Email", "s": "2026-03-26", "e": "2026-04-08", "n": "email-2026-03-26"}, {"ch": "Email", "s": "2026-04-09", "e": "2026-04-22", "n": "email-2026-04-09"}, {"ch": "Email", "s": "2026-04-23", "e": "2026-05-06", "n": "email-2026-04-23"}, {"ch": "Email", "s": "2026-05-07", "e": "2026-05-20", "n": "email-2026-05-07"}, {"ch": "Email", "s": "2026-05-21", "e": "2026-06-03", "n": "email-2026-05-21"}, {"ch": "Email", "s": "2026-06-04", "e": "2026-06-17", "n": "email-2026-06-04"}, {"ch": "Email", "s": "2026-06-18", "e": "2026-07-01", "n": "email-2026-06-18"}, {"ch": "Email", "s": "2026-07-02", "e": "2026-07-15", "n": "email-2026-07-02"}, {"ch": "Email", "s": "2026-07-16", "e": "2026-07-29", "n": "email-2026-07-16"}, {"ch": "Email", "s": "2026-07-30", "e": "2026-08-12", "n": "email-2026-07-30"}, {"ch": "Email", "s": "2026-08-13", "e": "2026-08-26", "n": "email-2026-08-13"}, {"ch": "Email", "s": "2026-08-27", "e": "2026-09-09", "n": "email-2026-08-27"}, {"ch": "Email", "s": "2026-09-10", "e": "2026-09-23", "n": "email-2026-09-10"}, {"ch": "Email", "s": "2026-09-24", "e": "2026-10-07", "n": "email-2026-09-24"}, {"ch": "Email", "s": "2026-10-08", "e": "2026-10-21", "n": "email-2026-10-08"}, {"ch": "Email", "s": "2026-10-22", "e": "2026-11-04", "n": "email-2026-10-22"}, {"ch": "Email", "s": "2026-11-05", "e": "2026-11-18", "n": "email-2026-11-05"}, {"ch": "Email", "s": "2026-11-19", "e": "2026-12-02", "n": "email-2026-11-19"}, {"ch": "Email", "s": "2026-12-03", "e": "2026-12-08", "n": "email-2026-12-03"}, {"ch": "SMS", "s": "2026-02-01", "e": "2026-12-08", "n": "sms-all"}, {"ch": "Call", "s": "2026-02-01", "e": "2026-12-08", "n": "call-all"}]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Export shard (read only)
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+        run: python3 gp6/export_shard.py "${{ matrix.ch }}" "${{ matrix.s }}" "${{ matrix.e }}" "${{ matrix.n }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gp6-shard-${{ matrix.n }}
+          path: out/gp6_${{ matrix.n }}.json
+  combine:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gp6-shard-*
+          path: shards
+      - name: Combine and classify (read only)
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+          WAVV_API_KEY: ${{ secrets.WAVV_API_KEY }}
+        run: python3 gp6/combine.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gp6-result-${{ github.run_id }}
+          path: |
+            out/gp6_summary.json
+            out/gp6_plan.json
