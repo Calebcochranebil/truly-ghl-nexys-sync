@@ -1,0 +1,27 @@
+name: GP-3 never-called (read-only dry run)
+# Manual only. Makes GET/search calls only; writes nothing to GHL.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TZ: America/Denver
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan (read only)
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+          WAVV_API_KEY: ${{ secrets.WAVV_API_KEY }}
+        run: python3 gp3/never_called.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gp3-${{ github.run_id }}
+          path: |
+            out/gp3_summary.json
+            out/gp3_never_called_ids.json
+          if-no-files-found: ignore
