@@ -1,0 +1,53 @@
+name: C5 hourly Nexys sync
+# DRY RUN by default. The hourly schedule is commented out until Caleb approves going live.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "1 = dry run (no GHL writes, state not saved). 0 = live."
+        default: "1"
+        required: true
+#  schedule:
+#    - cron: "23 * * * *"
+concurrency:
+  group: c5-sync
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      TZ: America/Denver
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install --quiet phonenumbers==8.13.*
+      - name: Run sync
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+          NEXYS_API_KEY: ${{ secrets.NEXYS_API_KEY }}
+          WAVV_API_KEY: ${{ secrets.WAVV_API_KEY }}
+          # schedule runs have no inputs: they stay dry until this default is changed to "0" with Caleb's yes
+          DRY_RUN: ${{ github.event.inputs.dry_run || '1' }}
+          DARIN_MODE: follower
+          C5_MAX_WRITES: "600"
+        run: python3 c5/sync.py
+      - name: Upload run summary (aggregate counts only, no PII)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: c5-summary-${{ github.run_id }}
+          path: out/c5_summary.json
+          if-no-files-found: ignore
+      - name: Save state (live runs only)
+        if: success() && (github.event.inputs.dry_run || '1') == '0'
+        run: |
+          git config user.name "c5-sync-bot"
+          git config user.email "c5-sync-bot@users.noreply.github.com"
+          git add data/c5_state.json
+          git commit -m "C5 state after run ${{ github.run_id }}" || echo "no state change"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done

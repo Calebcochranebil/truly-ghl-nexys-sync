@@ -3,3 +3,4 @@ data/c3_writes_run.jsonl
 *.jsonl
 !data/*.gpg
 __pycache__/
+out/
