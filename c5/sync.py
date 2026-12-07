@@ -10,7 +10,7 @@ import os, sys, json, time, re, datetime as dt, collections, urllib.request, url
 socket.setdefaulttimeout(90)
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DRY = os.environ.get("DRY_RUN", "1").strip() != "0"
-DARIN_MODE = os.environ.get("DARIN_MODE", "follower")          # follower | roundrobin (see C5-DRYRUN.md)
+DARIN_MODE = os.environ.get("DARIN_MODE", "roundrobin")          # follower | roundrobin (see C5-DRYRUN.md)
 MAX_WRITES = int(os.environ.get("C5_MAX_WRITES", "600"))
 DAILY_FLOOR = int(os.environ.get("C5_DAILY_FLOOR", "20000"))
 STALE_DAYS = int(os.environ.get("C5_STALE_DAYS", "7"))
@@ -192,7 +192,7 @@ def main():
     byln = {}
     for x in NX:
         x['level'] = classify(x); x['own'], x['ownSrc'] = resolve_owner(x); byln[str(x['loanNumber'])] = x
-    L = S["loans"]
+    L = S["loans"]; S["_prev"] = {k: dict(v) for k, v in L.items()}
     changed = set(); new_lost = set(); prev_status = {}
     for ln, x in byln.items():
         old = L.get(ln)
@@ -380,9 +380,11 @@ def main():
             curown = o.get("assignedTo")
             if t['darin']:
                 CNT["darin_cases"] += 1
-                if curown in (D1, D2): body["assignedTo"] = None; CNT["owner_changes"] += 1; NOTES["Darin owned card -> unassigned"] += 1
-                elif curown and DARIN_MODE == "follower": NOTES["Darin-AE card kept with current rep owner (not reassigned)"] += 1
-                elif DARIN_MODE == "roundrobin" and not curown: body["assignedTo"] = t['owner']; CNT["owner_changes"] += 1
+                if DARIN_MODE == "roundrobin":
+                    if (not curown) or curown in (D1, D2): body["assignedTo"] = t['owner']; CNT["owner_changes"] += 1; NOTES["Darin-AE card -> round-robin rep"] += 1
+                    else: NOTES["Darin-AE card kept with current rep owner"] += 1
+                elif curown in (D1, D2): body["assignedTo"] = None; CNT["owner_changes"] += 1; NOTES["Darin owned card -> unassigned"] += 1
+                elif curown: NOTES["Darin-AE card kept with current rep owner (not reassigned)"] += 1
                 if D1 not in (o.get("followers") or []): CNT["darin_follower_adds"] += 1; gwrite("opp-follower", "POST", f"/opportunities/{o['id']}/followers", {"followers": [D1]})
             elif t['owner'] and curown != t['owner'] and t['owner'] not in (D1, D2):
                 body["assignedTo"] = t['owner']; CNT["owner_changes"] += 1
@@ -411,13 +413,17 @@ def main():
         cown = contact.get("assignedTo")
         if final_stage in SYNC_STAGES:
             if t['darin']:
-                if cown in (D1, D2): body["assignedTo"] = None; CNT["contact_owner_changes"] += 1
+                if DARIN_MODE == "roundrobin":
+                    if (not cown) or cown in (D1, D2): body["assignedTo"] = t['owner']; CNT["contact_owner_changes"] += 1
+                elif cown in (D1, D2): body["assignedTo"] = None; CNT["contact_owner_changes"] += 1
                 if D1 not in (contact.get("followers") or []): CNT["darin_follower_adds"] += 1; gwrite("contact-follower", "POST", f"/contacts/{cid}/followers", {"followers": [D1]})
             elif t['owner'] and cown != t['owner']: body["assignedTo"] = t['owner']; CNT["contact_owner_changes"] += 1
         gwrite("contact-update", "PUT", f"/contacts/{cid}", body)
 
     # ---- 3. affected contacts
+    deferred = set()
     for cid in sorted(affected):
+        if not DRY and (STOP[0] or sum(WRITES.values()) + 8 > MAX_WRITES): deferred.add(cid); continue
         t, why = target(cid)
         if not t: NOTES[f"affected contact skipped: {why}"] += 1; continue
         if cid.startswith("NEW:"):
@@ -430,6 +436,11 @@ def main():
         fs = apply_opp(cid, t, o, contact, "loan changed")
         apply_contact(cid, t, contact, fs)
 
+    for ln, v in list(L.items()):
+        if v.get("c") in deferred and ln in byln:                 # not processed this run: leave it "changed" for the next run
+            if (S.get("_prev") or {}).get(ln): L[ln] = S["_prev"][ln]
+            else: L[ln] = {"s": "?", "a": "", "c": v["c"]}
+    CNT["contacts_deferred_by_write_cap"] = len(deferred)
     log(f"affected contacts done; reads {dict(READS)}")
     # ---- 4. re-assert sync-only stages (doing business, funded, and Lost Loan cards the sync placed)
     live = {}
@@ -507,7 +518,7 @@ def main():
 
     log(f"WAVV done: {new_calls} new calls; reads {dict(READS)}")
     # ---- 6. remind-* tags (state 'sent' keeps each reminder to once per event)
-    sent = S["sent"]; REM = collections.Counter(); SUPP = collections.Counter(); PROJ = collections.Counter()
+    golive = iso(S.get("goLive")); sent = S["sent"]; REM = collections.Counter(); SUPP = collections.Counter(); PROJ = collections.Counter()
     pend = []                                         # (cid, tag, key, baseline-able)
     def due(key, cid, tag, baseline_ok=True): 
         if key not in sent: pend.append((cid, tag, key, baseline_ok))
@@ -530,7 +541,7 @@ def main():
                 elif -7 <= lag < 0: PROJ["remind-lost-30"] += 1
     # stale (7 days no activity) + interested follow-up: read the worked stages
     worked = {}
-    for sname in ("Connected / Interested", "Callback", "Active Loan"):
+    for sname in ("Connected / Interested", "Callback"):          # stale rule: Interested + Callback only (Caleb, Dec 7)
         sa = None
         while True:
             q = f"?location_id={LOC}&pipeline_id={PID}&pipeline_stage_id={STG[sname]}&status=open&limit=100" + (f"&startAfter={sa[0]}&startAfterId={sa[1]}" if sa else "")
@@ -541,7 +552,6 @@ def main():
             sa = (m["startAfter"], m["startAfterId"])
     for oid, (sname, o) in worked.items():
         cid = o["contactId"]; tags = set((o.get("contact") or {}).get("tags") or [])
-        if sname == "Active Loan" and "nexys-loan-prequal" not in tags: continue      # only prequal follow-ups are rep-worked there
         lastcall = iso((att.get(cid) or [0, "", "", 0])[2])
         acts = [iso(o.get("lastStageChangeAt")), iso(o.get("lastStatusChangeAt")), iso(o.get("createdAt")), lastcall]
         act = max(a for a in acts if a)
@@ -552,7 +562,8 @@ def main():
             entry = iso(o.get("lastStageChangeAt")) or iso(o.get("createdAt"))
             called_after = lastcall and entry and lastcall > entry
             ea = (NOW - entry).total_seconds() / 86400
-            if ea >= INTERESTED_DAYS and not called_after: due(f"remind-interested|{oid}|{entry.isoformat()}", cid, "remind-interested")
+            if golive and entry < golive: pass                                   # seeded before go-live: never reminded
+            elif ea >= INTERESTED_DAYS and not called_after: due(f"remind-interested|{oid}|{entry.isoformat()}", cid, "remind-interested")
             elif not called_after: PROJ["remind-interested"] += 1
     CNT["worked_cards_read"] = len(worked)
     # second attempt due: 1 try so far, last try ATTEMPT_DAYS+ ago (within catch-up window), card still in New Lead / Attempting Contact
@@ -577,9 +588,13 @@ def main():
     for cid, tag, key, bok in pend:
         REM[tag] += 1
         if baseline and bok: SUPP[tag] += 1; sent[key] = RUN_ISO; continue
+        if cid.startswith("NEW"): TAGADD[tag] += 1; sent[key] = RUN_ISO; continue
+        r_ = gwrite("tags-add", "POST", f"/contacts/{cid}/tags", {"tags": [tag]})
+        if "_err" in r_: NOTES["reminder deferred (write refused)"] += 1; continue
         TAGADD[tag] += 1; sent[key] = RUN_ISO
-        if not cid.startswith("NEW"): gwrite("tags-add", "POST", f"/contacts/{cid}/tags", {"tags": [tag]})
-    if not DRY: S["baselined"] = True
+    if not DRY:
+        S["baselined"] = True
+        if not S.get("goLive"): S["goLive"] = RUN_ISO
     # prune sent keys older than 400 days
     cutoff = (NOW - dt.timedelta(days=400)).strftime("%Y-%m-%dT")
     for k in [k for k, v in sent.items() if v < cutoff]: del sent[k]
@@ -588,6 +603,7 @@ def main():
     # ---- 7. region tags for new/changed direct-investor / broker-prospect contacts
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from region import region
+    region_refused = False
     rsince = S.get("regionSince") or RUN_ISO; rplan = collections.defaultdict(list); rseen = set(); rnone = 0
     for gtag in ("type:direct-investor", "type:broker-prospect"):
         sa = None
@@ -613,10 +629,13 @@ def main():
     for rg, ids in rplan.items():
         TAGADD[rg] += len(ids)
         for i in range(0, len(ids), 100):
-            gwrite("tags-bulk-add", "POST", "/contacts/bulk/tags/update/add", {"locationId": LOC, "contacts": ids[i:i + 100], "tags": [rg]})
-    S["regionSince"] = RUN_ISO
+            rr_ = gwrite("tags-bulk-add", "POST", "/contacts/bulk/tags/update/add", {"locationId": LOC, "contacts": ids[i:i + 100], "tags": [rg]})
+            if "_err" in rr_: region_refused = True
+    if not region_refused: S["regionSince"] = RUN_ISO
+    else: NOTES["region tagging deferred (write refused); window kept"] += 1
 
     # ---- summary
+    S.pop("_prev", None)
     S["overwrites"] += [dict(o, t=RUN_ISO) for o in OVERW]
     summ = {"run": RUN_ISO, "dry_run": DRY, "first_run_from_seed": first_run, "darin_mode": DARIN_MODE, "counts": dict(CNT),
             "moves": {f"{a} -> {b}": n for (a, b), n in MOVES.most_common()}, "status_changes": {f"{a} -> {b}": n for (a, b), n in STATUS.most_common()},

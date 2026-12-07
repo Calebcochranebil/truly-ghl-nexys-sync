@@ -1,5 +1,5 @@
 name: C5 hourly Nexys sync
-# DRY RUN by default. The hourly schedule is commented out until Caleb approves going live.
+# Manual runs are dry by default (dry_run=1). Scheduled runs are live. The cron below is enabled only after the live pilot verified.
 on:
   workflow_dispatch:
     inputs:
@@ -7,6 +7,10 @@ on:
         description: "1 = dry run (no GHL writes, state not saved). 0 = live."
         default: "1"
         required: true
+      max_writes:
+        description: "Cap on GHL writes for this run (600 = normal; 20 = pilot)."
+        default: "600"
+        required: false
 #  schedule:
 #    - cron: "23 * * * *"
 concurrency:
@@ -31,10 +35,10 @@ jobs:
           GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
           NEXYS_API_KEY: ${{ secrets.NEXYS_API_KEY }}
           WAVV_API_KEY: ${{ secrets.WAVV_API_KEY }}
-          # schedule runs have no inputs: they stay dry until this default is changed to "0" with Caleb's yes
-          DRY_RUN: ${{ github.event.inputs.dry_run || '1' }}
-          DARIN_MODE: follower
-          C5_MAX_WRITES: "600"
+          # scheduled runs have no inputs, so they run LIVE (DRY_RUN=0) with the 600-write cap. Manual runs default to dry (input default 1).
+          DRY_RUN: ${{ github.event.inputs.dry_run || '0' }}
+          DARIN_MODE: roundrobin
+          C5_MAX_WRITES: ${{ github.event.inputs.max_writes || '600' }}
         run: python3 c5/sync.py
       - name: Upload run summary (aggregate counts only, no PII)
         if: always()
@@ -44,7 +48,7 @@ jobs:
           path: out/c5_summary.json
           if-no-files-found: ignore
       - name: Save state (live runs only)
-        if: success() && (github.event.inputs.dry_run || '1') == '0'
+        if: success() && (github.event.inputs.dry_run || '0') == '0'
         run: |
           git config user.name "c5-sync-bot"
           git config user.email "c5-sync-bot@users.noreply.github.com"
