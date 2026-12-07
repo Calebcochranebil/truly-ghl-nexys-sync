@@ -525,7 +525,7 @@ def main():
     if baseline_ledger: ledger = {}
     rechecked = 0
     for call_id, e in list(ledger.items()):
-        if call_id in raw or e[1]: continue
+        if call_id in raw or (e[1] and e[4]): continue   # re-fetch: no disposition yet, or dispositioned but not evaluated (deferred/reset)
         if (NOW - (iso(e[0]) or NOW)).total_seconds() / 3600 > PENDING_H: continue
         body = wavv_get(call_id=call_id); READS["wavv_recheck"] += 1; rechecked += 1
         if "_err" in body:

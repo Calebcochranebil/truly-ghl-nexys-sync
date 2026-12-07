@@ -150,6 +150,16 @@ class T(unittest.TestCase):
         summ, st = self.run_sync(Fake(calls, cards), self.base_state(cursor_min=20))
         self.assertEqual([p["opp"] for p in summ["wavv_move_plan"]], ["oa"])
 
+    def test_unevaluated_entry_outside_window_is_refetched(self):
+        c1 = call(1, "a", 100, "Interested")              # older than cursor - lookback
+        cards = {"a": dict(card("New Lead"), id="oa")}
+        st = self.base_state(cursor_min=10, ledger={"call-1": [c1["startedAt"], "interested", 0, "a", 0]})
+        summ, st2 = self.run_sync(Fake([], cards, single={"call-1": c1}), st)
+        self.assertEqual([p["to"] for p in summ["wavv_move_plan"]], ["Connected / Interested"])
+        self.assertEqual(st2["wavv"]["calls"]["call-1"][4], 1)
+        summ3, _ = self.run_sync(Fake([], cards, single={"call-1": c1}), st2)
+        self.assertEqual(summ3["wavv_move_plan"], [])
+
     def test_dry_run_does_not_mark_evaluated(self):
         calls = [call(1, "a", 10, "Interested")]
         cards = {"a": dict(card("New Lead"), id="oa")}
