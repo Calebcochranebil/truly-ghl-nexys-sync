@@ -37,7 +37,7 @@ def log(s): print(s, flush=True)
 def main():
     # 1. shards
     C = collections.defaultdict(lambda: [0] * 12); src = collections.Counter(); msgs = 0; partial = []
-    for f in sorted(glob.glob(os.path.join(ROOT, "shards", "**", "gp6_*.json"), recursive=True)):
+    for f in sorted(glob.glob(os.path.join(ROOT, "shards*", "**", "gp6_*.json"), recursive=True)):
         d = json.load(open(f)); msgs += d["messages"]
         if d.get("partial"): partial.append(os.path.basename(f))
         for k, v in d["sources"].items(): src[k] += v

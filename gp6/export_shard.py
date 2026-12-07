@@ -7,7 +7,7 @@ Counters: 0 call-out answered, 1 call-out voicemail, 2 call-out no-answer/busy, 
 8 sms-out rep (app), 9 sms-out auto, 10 sms-in, 11 outbound email/sms that failed (ignored).
 No message bodies, names, emails or phones are read or kept."""
 import os, sys, json, time, collections, urllib.request, urllib.error
-LOC = "UnRg5aucXmJAUcbB3WWh"; FLOOR = int(os.environ.get("GP6_DAILY_FLOOR", "30000")); PAUSE = float(os.environ.get("GP6_PAUSE", "0.4"))
+LOC = "UnRg5aucXmJAUcbB3WWh"; FLOOR = int(os.environ.get("GP6_DAILY_FLOOR", "30000")); PAUSE = float(os.environ.get("GP6_PAUSE", "0.5"))
 ch, s, e, name = sys.argv[1:5]
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = os.path.join(ROOT, "out"); os.makedirs(OUT, exist_ok=True)
 H = {"Authorization": "Bearer " + os.environ["GHL_API_TOKEN"], "Version": "2021-07-28", "Accept": "application/json", "User-Agent": "truly-ghl-gp6-readonly/1.0"}
