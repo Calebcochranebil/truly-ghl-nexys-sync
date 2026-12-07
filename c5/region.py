@@ -1,4 +1,4 @@
-# Region assignment: state -> timezone -> phone area code. Output: {contact_id: 'region:west'|'region:east'}
+# Region assignment: state -> timezone -> phone area code -> Funded State (custom field, last fallback). Output: {contact_id: 'region:west'|'region:east'}
 import json,sys,collections,phonenumbers
 from phonenumbers import geocoder
 sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__)))
@@ -33,6 +33,8 @@ def region(r):
     if r.get('ac'):
         a=ac_state(r['ac'])
         if a: return reg(a),'areacode'
+    f=norm(r.get('fs')) if r.get('fs') else None
+    if f: return reg(f),'funded_state'
     return None,'none'
 if __name__=='__main__':
     src=sys.argv[1] if len(sys.argv)>1 else 'rows_fresh.json'

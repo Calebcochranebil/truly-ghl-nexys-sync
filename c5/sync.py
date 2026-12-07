@@ -604,12 +604,13 @@ def main():
     for k in [k for k, v in sent.items() if v < cutoff]: del sent[k]
 
     log(f"reminders done; reads {dict(READS)}")
-    # ---- 7. region tags for new/changed direct-investor / broker-prospect contacts
+    # ---- 7. region tags for new/changed direct-investor / broker-prospect / elementix contacts
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from region import region
+    FUNDED_STATE_FIELD = "SFBdH3z5X1SV0gYV24RW"  # contact.funded_state (TEXT), last-resort region fallback
     region_refused = False
     rsince = S.get("regionSince") or RUN_ISO; rplan = collections.defaultdict(list); rseen = set(); rnone = 0
-    for gtag in ("type:direct-investor", "type:broker-prospect"):
+    for gtag in ("type:direct-investor", "type:broker-prospect", "elementix"):
         sa = None
         while True:
             b = {"locationId": LOC, "pageLimit": 500, "filters": [{"field": "tags", "operator": "eq", "value": gtag},
@@ -624,7 +625,9 @@ def main():
                 if "region:west" in t or "region:east" in t: continue
                 dg = re.sub(r'\D', '', c.get('phone') or '')
                 if len(dg) == 11 and dg[0] == '1': dg = dg[1:]
-                rg, _m = region({"st": c.get("state"), "country": c.get("country"), "tz": c.get("timezone"), "ac": dg[:3] if len(dg) == 10 else None})
+                fsv = next((f.get("value") for f in (c.get("customFields") or []) if f.get("id") == FUNDED_STATE_FIELD), None)
+                rg, _m = region({"st": c.get("state"), "country": c.get("country"), "tz": c.get("timezone"), "ac": dg[:3] if len(dg) == 10 else None,
+                                 "fs": fsv if isinstance(fsv, str) else None})
                 if rg: rplan[rg].append(c["id"])
                 else: rnone += 1
             if len(cs) < 500 or not cs[-1].get("searchAfter"): break
