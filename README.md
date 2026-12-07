@@ -10,3 +10,23 @@ Finishes the approved C3 call-stage card load into GHL pipeline `YY0ImciSQ8wSPRu
 - State: `data/c5_state.json` (created by the first live run from `data/c5_seed.json`). Ids, loan numbers, statuses and dates only; no names, emails, phones, SSN or DOB.
 - Secrets: `GHL_API_TOKEN`, `NEXYS_API_KEY`, `WAVV_API_KEY`. Nexys is GET only.
 - Run summary (aggregate counts) is uploaded as an Actions artifact.
+
+## C5 WAVV disposition backstop (Dec 7, 2026, Caleb approved t36s453)
+GHL workflows triggered by the `wavv-<disposition>` tags move cards right after a call. C5 (hourly) is the backstop.
+In step 5 (WAVV) it now also maps the newest outbound WAVV call per contact to a stage, only for **open** cards in rep stages
+(never Active Loan / Funded / Lost Loan):
+- Interested, Appointment Set -> Connected / Interested
+- Callback -> Callback
+- Not Interested -> Nurture / Not Interested
+- Bad Number, Do Not Contact -> Dead: Bad # / DNC
+- No Answer, Voice Message, None/blank (call ended), Call Blocked -> Attempting Contact, only from New Lead or Emailed / Not Called
+- 2-try rule kept: 2nd no-answer/voicemail -> Nurture (from New Lead, Emailed / Not Called, Attempting Contact)
+- Already in the target stage -> no write (idempotent with the GHL workflows). Other dispositions (e.g. Agent Canceled) -> no move.
+
+Lookback: WAVV lists a call when it starts, before its disposition exists. Each run re-reads WAVV from `cursor - 45 min`
+(`C5_WAVV_LOOKBACK_MIN`) and keeps a call-id ledger in `data/c5_state.json` (`wavv.calls`: id -> [startedAt, disposition seen,
+try counted, contactId, evaluated]). Calls still without a disposition are re-checked with `GET /calls/{id}` for up to 3 h
+(`C5_WAVV_PENDING_H`); a late disposition is counted once for tries and evaluated once for the stage. Moves refused by the
+write cap (600) or the 20k daily quota floor are retried next run. The summary lists planned/applied moves in `wavv_move_plan`
+(opportunity ids only).
+Tests (offline): `python3 -m unittest discover -s tests -v`

@@ -56,7 +56,7 @@ NOW = dt.datetime.now(dt.timezone.utc); TODAY = dt.datetime.now().date()   # TZ=
 RUN_ISO = NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 CNT = collections.Counter(); MOVES = collections.Counter(); STATUS = collections.Counter(); TAGADD = collections.Counter()
 TAGDEL = collections.Counter(); NOTES = collections.Counter(); OVERW = []; READS = collections.Counter(); WRITES = collections.Counter()
-H = {"daily": None, "burst": None}; STOP = [False]; AUDIT = []
+H = {"daily": None, "burst": None}; STOP = [False]; AUDIT = []; LAST_STATUS = None; WAVV_PLAN = []
 
 def log(s): print(s, flush=True)
 def iso(s):
@@ -83,8 +83,11 @@ def _http(url, method="GET", body=None, headers=None, tries=6):
             if "leadconnectorhq" in url:
                 try: H["daily"] = int(h.get("x-ratelimit-daily-remaining")); H["burst"] = int(h.get("x-ratelimit-remaining"))
                 except Exception: pass
+            global LAST_STATUS
+            LAST_STATUS = resp.status
             return json.load(resp)
         except urllib.error.HTTPError as e:
+            LAST_STATUS = e.code
             b = e.read().decode(errors="replace")[:300]
             if e.code == 429 or e.code >= 500: READS[f"retry_{e.code}"] += 1; time.sleep(min(60, 3 * (t + 1))); continue
             return {"_err": e.code, "_body": b}
@@ -480,45 +483,152 @@ def main():
             gwrite("opp-update", "PUT", f"/opportunities/{o['id']}", {"status": OSTAT[want]})
 
     log(f"re-assert done; reads {dict(READS)}")
-    # ---- 5. WAVV: 2-try rule + per-contact call history
+    # ---- 5. WAVV: 2-try rule + disposition mapping backstop (Caleb approved t36s453)
+    # WAVV lists a call when it STARTS, before it has a disposition. So each run re-reads a lookback window and keeps a
+    # ledger of call ids (W["calls"]: id -> [startedAt, disposition processed so far ("" = none yet), tries counted 0/1]).
+    # Calls still without a disposition are re-checked with GET /calls/{id} until they have one or WAVV_PENDING_H hours pass.
+    # Stage decisions use the newest call per contact (an older call never moves a card); a call is evaluated once its
+    # disposition is known (or it ended without one) and then not again unless that disposition changes.
     W = S["wavv"]; att = W.setdefault("att", {}); cursor = W.get("cursor")
+    LOOKBACK = dt.timedelta(minutes=int(os.environ.get("C5_WAVV_LOOKBACK_MIN", "45")))
+    PENDING_H = float(os.environ.get("C5_WAVV_PENDING_H", "3"))
+    LEDGER_H = max(24.0, PENDING_H + 1)
+    def wavv_get(params=None, call_id=None):
+        global LAST_STATUS
+        LAST_STATUS = None
+        url = "https://api.wavv.com/v3/calls" + ("/" + urllib.parse.quote(call_id) if call_id else "?" + urllib.parse.urlencode(params))
+        return _http(url, "GET", None, {"Authorization": "Bearer " + K, "Accept": "application/json"}, tries=8)
+    NA_N = {re.sub(r"\s+", " ", x.strip().lower()) for x in NA}
+    def dnorm(d):
+        d = re.sub(r"\s+", " ", str(d or "").strip().lower())
+        return "" if d == "none" else d
+    K = os.environ["WAVV_API_KEY"]
     full = not att
-    since = "2015-01-01T00:00:00Z" if full else cursor
-    K = os.environ["WAVV_API_KEY"]; calls = []; cur_ = None
+    since_dt = dt.datetime(2015, 1, 1, tzinfo=dt.timezone.utc) if full else (iso(cursor) or NOW) - LOOKBACK
+    since = since_dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+    raw = {}; cur_ = None
     while True:
         p_ = {"limit": 200, "startedAfter": since}
         if cur_: p_["cursor"] = cur_
-        body = _http("https://api.wavv.com/v3/calls?" + urllib.parse.urlencode(p_), "GET", None, {"Authorization": "Bearer " + K, "Accept": "application/json"}, tries=8)
+        body = wavv_get(p_)
         READS["wavv"] += 1
         if "_err" in body: raise SystemExit(f"WAVV fetch failed: {body.get('_err')}")
         d = body.get("data") or []
         for c in d:
-            if c.get("contactId") and c.get("direction") == "outbound" and c.get("startedAt"):
-                calls.append((c["startedAt"], c["contactId"], c.get("disposition")))
+            if c.get("id") and c.get("contactId") and c.get("direction") == "outbound" and c.get("startedAt"):
+                raw[c["id"]] = c
         cur_ = body.get("nextCursor")
         if not cur_ or not d: break
-    calls.sort(); newmax = cursor; new_na = set(); new_calls = 0
-    for ts, cid, disp in calls:
-        if not full and ts <= cursor: continue
-        a = att.setdefault(cid, [0, "", "", 0])
-        if disp in NA: a[0] += 1; a[1] = ts
-        a[2] = max(a[2], ts); a[3] = 1 if disp in NA else 0
-        if ts > (cursor or ""):
-            new_calls += 1
-            if disp in NA: new_na.add(cid)
-            newmax = max(newmax or ts, ts)
+
+    ledger = W.get("calls")
+    baseline_ledger = ledger is None          # first run with the ledger: history up to the cursor was already counted
+    if baseline_ledger: ledger = {}
+    rechecked = 0
+    for call_id, e in list(ledger.items()):
+        if call_id in raw or e[1]: continue
+        if (NOW - (iso(e[0]) or NOW)).total_seconds() / 3600 > PENDING_H: continue
+        body = wavv_get(call_id=call_id); READS["wavv_recheck"] += 1; rechecked += 1
+        if "_err" in body:
+            if LAST_STATUS == 404: ledger.pop(call_id, None)
+            continue
+        c = body.get("data", body) if isinstance(body, dict) else {}
+        if isinstance(c, dict) and c.get("id") and c.get("contactId") and c.get("direction", "outbound") == "outbound" and c.get("startedAt"):
+            raw[c["id"]] = c
+    CNT["wavv_pending_rechecked"] = rechecked
+
+    newmax = cursor; new_calls = 0; late = 0
+    order = sorted(raw.values(), key=lambda c: (c["startedAt"], c["id"]))
+    for c in order:
+        call_id, ts, cid, disp = c["id"], c["startedAt"], c["contactId"], dnorm(c.get("disposition"))
+        e = ledger.get(call_id)
+        if e is None:
+            if baseline_ledger and not full and ts <= (cursor or ""):
+                # try count already recorded by earlier runs (never recount). Stage: only calls started within the lookback
+                # window before this run are still eligible (recent calls the old code saw without a disposition).
+                recent = (iso(ts) or NOW) >= NOW - LOOKBACK
+                ledger[call_id] = [ts, disp, 1 if disp in NA_N else 0, cid, 0 if recent else 1]; continue
+            a = att.setdefault(cid, [0, "", "", 0])
+            if disp in NA_N: a[0] += 1; a[1] = ts
+            if ts >= a[2]: a[2] = ts; a[3] = 1 if disp in NA_N else 0
+            ledger[call_id] = [ts, disp, 1 if disp in NA_N else 0, cid, 0]
+            if ts > (cursor or "") or full:
+                new_calls += 1; newmax = max(newmax or ts, ts)
+            changed.add(call_id)
+        else:
+            if disp and disp != e[1]:                     # disposition arrived (or was corrected) after the call was listed
+                a = att.setdefault(cid, [0, "", "", 0])
+                if disp in NA_N and not e[2]: a[0] += 1; a[1] = max(a[1], ts); e[2] = 1
+                if ts >= a[2]: a[3] = 1 if disp in NA_N else 0
+                if e[1]: NOTES["wavv disposition changed after processing"] += 1
+                else: late += 1
+                e[1] = disp; e[4] = 0
+                changed.add(call_id)
     W["cursor"] = newmax
-    CNT["wavv_calls_new_since_cursor"] = new_calls; CNT["wavv_contacts_with_new_try"] = len(new_na)
-    two = [cid for cid in new_na if att[cid][0] >= 2 and att[cid][3] == 1]
-    CNT["two_try_candidates"] = len(two)
-    for cid in sorted(two):
+    CNT["wavv_calls_new_since_cursor"] = new_calls; CNT["wavv_late_dispositions"] = late
+
+    # newest call per contact in the window (latest call wins)
+    newest = {}
+    for c in order:
+        k = (c["startedAt"], c["id"])
+        if c["contactId"] not in newest or k > (newest[c["contactId"]]["startedAt"], newest[c["contactId"]]["id"]):
+            newest[c["contactId"]] = c
+
+    DMAP = {"interested": "Connected / Interested", "appointment set": "Connected / Interested", "callback": "Callback",
+            "not interested": "Nurture / Not Interested", "bad number": "Dead: Bad # / DNC", "do not contact": "Dead: Bad # / DNC",
+            "dnc": "Dead: Bad # / DNC"}
+    ATTEMPT_D = {"no answer", "voice message", "voicemail", "", "call blocked", "blocked"}
+    EARLY = ("New Lead", "Emailed / Not Called")
+    TWO_TRY_FROM = ("New Lead", "Emailed / Not Called", "Attempting Contact")
+    todo = []
+    for c in order:
+        e = ledger[c["id"]]
+        if e[4]: continue                                  # already evaluated in a live run (or pre-ledger history)
+        cid = c["contactId"]; nc = newest[cid]
+        if (nc["startedAt"], nc["id"]) != (c["startedAt"], c["id"]):
+            e[4] = 1; NOTES["wavv call superseded by a newer call for the contact"] += 1; continue
+        disp = dnorm(c.get("disposition"))
+        if not disp and not c.get("endedAt"):
+            NOTES["wavv call still in progress (wait for next run)"] += 1; continue
+        todo.append((c, disp))
+    CNT["wavv_calls_to_evaluate"] = len(todo)
+
+    done_ids = set()
+    for c, disp in todo:
+        cid = c["contactId"]; a = att.get(cid) or [0, "", "", 0]
         o = opp_of(cid)
-        if not o or o.get("status") != "open": continue
+        if o is None:
+            NOTES["wavv contact has no Truly Pipeline card"] += 1; done_ids.add(c["id"]); continue
+        if o.get("status") != "open": NOTES["wavv contact card not open (left alone)"] += 1; done_ids.add(c["id"]); continue
         cur = SNAME.get(o["pipelineStageId"], "?")
-        if cur in ("New Lead", "Emailed / Not Called", "Attempting Contact"):
-            MOVES[(cur, "Nurture / Not Interested")] += 1; CNT["nurture_moves"] += 1; CNT["cards_updated"] += 1
-            gwrite("opp-update", "PUT", f"/opportunities/{o['id']}", {"pipelineStageId": STG["Nurture / Not Interested"]})
-        else: NOTES[f"2-try contact left alone (card in {cur})"] += 1
+        if cur not in REP_STAGES: NOTES[f"wavv contact card in loan/unknown stage (left alone)"] += 1; done_ids.add(c["id"]); continue
+        want = why = None
+        if disp in NA_N and a[0] >= 2 and a[3] == 1:
+            if cur in TWO_TRY_FROM: want, why = "Nurture / Not Interested", "2-try rule"
+            else: NOTES[f"2-try contact left alone (card in {cur})"] += 1
+        elif disp in DMAP:
+            want, why = DMAP[disp], f"disposition {disp}"
+        elif disp in ATTEMPT_D:
+            if cur in EARLY: want, why = "Attempting Contact", f"disposition {disp or 'none'}"
+            else: NOTES[f"attempt disposition, card left in {cur}"] += 1
+        else:
+            NOTES[f"unmapped disposition '{disp}' (left alone)"] += 1
+        if not want or want == cur:
+            if want == cur: CNT["wavv_already_in_target_stage"] += 1
+            done_ids.add(c["id"]); continue
+        r_ = gwrite("opp-update", "PUT", f"/opportunities/{o['id']}", {"pipelineStageId": STG[want]})
+        if not DRY and "_err" in r_:
+            NOTES["wavv move deferred (write refused/cap/floor); retried next run"] += 1; continue
+        done_ids.add(c["id"])
+        MOVES[(cur, want)] += 1; CNT["cards_updated"] += 1
+        CNT["nurture_moves" if why == "2-try rule" else "wavv_disposition_moves"] += 1
+        WAVV_PLAN.append({"opp": o["id"], "from": cur, "to": want, "why": why, "call_started": c["startedAt"]})
+    if not DRY:
+        for call_id in done_ids: ledger[call_id][4] = 1
+    for call_id in [k for k, e in ledger.items()
+                    if (NOW - (iso(e[0]) or NOW)).total_seconds() / 3600 > (LEDGER_H if e[1] else max(LEDGER_H, PENDING_H))]:
+        del ledger[call_id]
+    W["calls"] = ledger
+    CNT["wavv_pending_no_disposition"] = sum(1 for e in ledger.values() if not e[1])
 
     log(f"WAVV done: {new_calls} new calls; reads {dict(READS)}")
     # ---- 6. remind-* tags (state 'sent' keeps each reminder to once per event)
@@ -649,6 +759,7 @@ def main():
             "tags_added": dict(TAGADD), "tags_removed": dict(TAGDEL), "reminders_due": dict(REM), "reminders_baseline_suppressed": dict(SUPP),
             "reminders_projected_next_7_days": dict(PROJ), "manual_move_overwrites": len(OVERW),
             "overwrites_by_from_to": dict(collections.Counter(f"{o['from']} -> {o['to']}" for o in OVERW)),
+            "wavv_move_plan": WAVV_PLAN,
             "notes": dict(NOTES), "reads": dict(READS), "writes": dict(WRITES), "writes_total": sum(WRITES.values()),
             "ghl_daily_remaining_at_end": H["daily"]}
     json.dump(summ, open(os.path.join(OUT_D, "c5_summary.json"), "w"), indent=1, default=str)
