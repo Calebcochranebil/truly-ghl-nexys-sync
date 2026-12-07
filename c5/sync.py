@@ -17,6 +17,8 @@ STALE_DAYS = int(os.environ.get("C5_STALE_DAYS", "7"))
 INTERESTED_DAYS = int(os.environ.get("C5_INTERESTED_DAYS", "2"))
 ATTEMPT_DAYS = int(os.environ.get("C5_ATTEMPT_DAYS", "2"))
 CATCHUP_DAYS = int(os.environ.get("C5_CATCHUP_DAYS", "7"))
+NEVER_CALLED = os.environ.get("C5_NEVER_CALLED", "0") == "1"      # GP-3: maintain the never-called tag (OFF until Caleb approves)
+NC_TAG = "never-called"
 BASELINE_SUPPRESS = os.environ.get("C5_BASELINE_SUPPRESS", "1") != "0"
 STATE_F = os.path.join(ROOT, "data", "c5_state.json"); SEED_F = os.path.join(ROOT, "data", "c5_seed.json")
 OUT_D = os.path.join(ROOT, "out"); os.makedirs(OUT_D, exist_ok=True)
@@ -484,7 +486,7 @@ def main():
     W = S["wavv"]; att = W.setdefault("att", {}); cursor = W.get("cursor")
     full = not att
     since = "2015-01-01T00:00:00Z" if full else cursor
-    K = os.environ["WAVV_API_KEY"]; calls = []; cur_ = None
+    K = os.environ["WAVV_API_KEY"]; calls = []; cur_ = None; wavv_any_new = set()
     while True:
         p_ = {"limit": 200, "startedAfter": since}
         if cur_: p_["cursor"] = cur_
@@ -493,6 +495,7 @@ def main():
         if "_err" in body: raise SystemExit(f"WAVV fetch failed: {body.get('_err')}")
         d = body.get("data") or []
         for c in d:
+            if c.get("contactId") and c.get("startedAt") and c["startedAt"] > (cursor or ""): wavv_any_new.add(c["contactId"])
             if c.get("contactId") and c.get("direction") == "outbound" and c.get("startedAt"):
                 calls.append((c["startedAt"], c["contactId"], c.get("disposition")))
         cur_ = body.get("nextCursor")
@@ -604,6 +607,38 @@ def main():
     for k in [k for k, v in sent.items() if v < cutoff]: del sent[k]
 
     log(f"reminders done; reads {dict(READS)}")
+    # ---- 6b. never-called tag (GP-3). Add to contacts created since the last run with no call signal; remove from anyone called since.
+    if NEVER_CALLED:
+        ncs = S.get("ncSince") or RUN_ISO; called_now = set(wavv_any_new); cur_ = None
+        while True:                                   # GHL call messages (TYPE_CALL + TYPE_CUSTOM_CALL), newest first
+            r = gread("GET", "/conversations/messages/export", q=f"?locationId={LOC}&channel=Call&limit=500" + (f"&cursor={cur_}" if cur_ else ""))
+            ms = r.get("messages") or []; old = False
+            for m in ms:
+                if (m.get("dateAdded") or "") <= ncs: old = True; continue
+                if m.get("contactId"): called_now.add(m["contactId"])
+            cur_ = r.get("nextCursor")
+            if "_err" in r or old or not ms or not cur_: break
+        add = []; sa = None
+        while True:
+            b = {"locationId": LOC, "pageLimit": 500, "filters": [{"field": "dateAdded", "operator": "range", "value": {"gt": ncs, "lt": RUN_ISO}}]}
+            if sa: b["searchAfter"] = sa
+            r = gread("POST", "/contacts/search", b)
+            if "_err" in r: NOTES["never-called search error"] += 1; break
+            cs = r.get("contacts") or []
+            for c in cs:
+                t = set(c.get("tags") or [])
+                if c["id"] in called_now or c["id"] in att or NC_TAG in t or "remind-attempt" in t or any(x.startswith("wavv-") for x in t): continue
+                add.append(c["id"])
+            if len(cs) < 500 or not cs[-1].get("searchAfter"): break
+            sa = cs[-1]["searchAfter"]
+        refused = False
+        for i in range(0, len(add), 100):
+            if "_err" in gwrite("nc-bulk-add", "POST", "/contacts/bulk/tags/update/add", {"locationId": LOC, "contacts": add[i:i + 100], "tags": [NC_TAG]}): refused = True
+        rem = sorted(called_now)                      # removing a tag a contact doesn't have is a no-op
+        for i in range(0, len(rem), 100):
+            if "_err" in gwrite("nc-bulk-remove", "POST", "/contacts/bulk/tags/update/remove", {"locationId": LOC, "contacts": rem[i:i + 100], "tags": [NC_TAG]}): refused = True
+        TAGADD[NC_TAG] += len(add); TAGDEL[NC_TAG + " (remove attempts)"] += len(rem)
+        if not refused or DRY: S["ncSince"] = RUN_ISO
     # ---- 7. region tags for new/changed direct-investor / broker-prospect contacts
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from region import region
