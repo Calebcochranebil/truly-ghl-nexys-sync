@@ -545,7 +545,7 @@ def main():
             if baseline_ledger and not full and ts <= (cursor or ""):
                 # try count already recorded by earlier runs (never recount). Stage: only calls started within the lookback
                 # window before this run are still eligible (recent calls the old code saw without a disposition).
-                recent = (iso(ts) or NOW) >= NOW - LOOKBACK
+                recent = (iso(ts) or NOW) >= since_dt          # the lookback window start (cursor - lookback), fixed per run
                 ledger[call_id] = [ts, disp, 1 if disp in NA_N else 0, cid, 0 if recent else 1]; continue
             a = att.setdefault(cid, [0, "", "", 0])
             if disp in NA_N: a[0] += 1; a[1] = ts

@@ -139,7 +139,7 @@ class T(unittest.TestCase):
 
     def test_baseline_history_not_replayed(self):
         # first ledger run: a dispositioned call older than the cursor (within lookback) must not be acted on
-        calls = [call(1, "a", 100, "Interested"), call(2, "b", 10, "Interested")]
+        calls = [call(1, "a", 150, "Interested"), call(2, "b", 10, "Interested")]   # a: before cursor (60) - 45 min lookback
         cards = {"a": dict(card("New Lead"), id="oa"), "b": dict(card("New Lead"), id="ob")}
         summ, st = self.run_sync(Fake(calls, cards), self.base_state(cursor_min=60))
         self.assertEqual([p["opp"] for p in summ["wavv_move_plan"]], ["ob"])
