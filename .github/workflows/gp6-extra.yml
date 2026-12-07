@@ -1,0 +1,22 @@
+name: GP-6 extra email shards (read-only)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"s": "2026-06-04", "e": "2026-06-07", "n": "x-2026-06-04"}, {"s": "2026-06-08", "e": "2026-06-10", "n": "x-2026-06-08"}, {"s": "2026-06-11", "e": "2026-06-14", "n": "x-2026-06-11"}, {"s": "2026-06-15", "e": "2026-06-17", "n": "x-2026-06-15"}]
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+        run: python3 gp6/export_shard.py Email "${{ matrix.s }}" "${{ matrix.e }}" "${{ matrix.n }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gp6-shard-${{ matrix.n }}
+          path: out/gp6_${{ matrix.n }}.json

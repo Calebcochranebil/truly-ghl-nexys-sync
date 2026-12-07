@@ -34,31 +34,7 @@ def ghl(method, path, body=None, q=""):
         except Exception: time.sleep(min(60, 3 * (t + 1)))
     return {"_err": "retries"}
 def log(s): print(s, flush=True)
-def main():
-    # 1. shards
-    C = collections.defaultdict(lambda: [0] * 12); src = collections.Counter(); msgs = 0; partial = []
-    for f in sorted(glob.glob(os.path.join(ROOT, "shards*", "**", "gp6_*.json"), recursive=True)):
-        d = json.load(open(f)); msgs += d["messages"]
-        if d.get("partial"): partial.append(os.path.basename(f))
-        for k, v in d["sources"].items(): src[k] += v
-        for cid, a in d["counts"].items():
-            t = C[cid]
-            for i in range(12): t[i] += a[i]
-    log(f"shards: {msgs} messages, {len(C)} contacts, partial {partial}")
-    # 2. open New Lead cards
-    cards = []; sa = None
-    while True:
-        q = f"?location_id={LOC}&pipeline_id={PID}&pipeline_stage_id={NEWLEAD}&status=open&limit=100" + (f"&startAfter={sa[0]}&startAfterId={sa[1]}" if sa else "")
-        r = ghl("GET", "/opportunities/search", q=q)
-        if "_err" in r: raise SystemExit("opp search failed")
-        os_ = r.get("opportunities") or []
-        for o in os_:
-            cards.append({"opp": o["id"], "cid": o["contactId"], "owner": o.get("assignedTo"), "created": o.get("createdAt"), "tags": set((o.get("contact") or {}).get("tags") or [])})
-        m = r.get("meta") or {}
-        if len(os_) < 100 or not m.get("startAfterId"): break
-        sa = (m["startAfter"], m["startAfterId"])
-    log(f"new lead open cards {len(cards)}")
-    users = {u["id"]: u.get("name") for u in ghl("GET", "/users/search", q=f"?companyId=9fpVag16WeGGonCISl2Y&locationId={LOC}&limit=100").get("users", [])}
+def fetch_ext():
     # 3. call-board field (contacts) -- only need ids with the field filled
     wf = set(); sa = None
     while True:
@@ -85,6 +61,31 @@ def main():
             elif c.get("contactId"): wv[c["contactId"]]["_inbound"] += 1
         cur = r.get("nextCursor")
         if not cur or not d: break
+    return wf, wv
+
+def main():
+    # 1. shards
+    C = collections.defaultdict(lambda: [0] * 12); src = collections.Counter(); msgs = 0; partial = []
+    for f in sorted(glob.glob(os.path.join(ROOT, "shards*", "**", "gp6_*.json"), recursive=True)):
+        d = json.load(open(f)); msgs += d["messages"]
+        if d.get("partial"): partial.append(os.path.basename(f))
+        for k, v in d["sources"].items(): src[k] += v
+        for cid, a in d["counts"].items():
+            t = C[cid]
+            for i in range(12): t[i] += a[i]
+    log(f"shards: {msgs} messages, {len(C)} contacts, partial {partial}")
+    # 2. open New Lead cards
+    cards = []
+    for c in json.load(open(os.environ.get("GP6_CARDS", "/workspace/ghl-nexys-sync/gp6/nl_cards.json"))):
+        cards.append({"opp": c["opp"], "cid": c["cid"], "owner": c["owner"], "created": c["created"], "tags": set(c["tags"])})
+    log(f"new lead open cards {len(cards)}")
+    users = {u["id"]: u.get("name") for u in ghl("GET", "/users/search", q=f"?companyId=9fpVag16WeGGonCISl2Y&locationId={LOC}&limit=100").get("users", [])}
+    CP = os.path.join(OUT, 'cache.json')
+    if os.path.exists(CP):
+        _c = json.load(open(CP)); wf = set(_c['wf']); wv = collections.defaultdict(collections.Counter, {k: collections.Counter(v) for k, v in _c['wv'].items()})
+    else:
+        wf, wv = fetch_ext()
+        json.dump({'wf': sorted(wf), 'wv': {k: dict(v) for k, v in wv.items()}}, open(CP, 'w'))
     st = {}
     try: st = json.load(open(os.path.join(ROOT, "data", "c5_state.json")))["wavv"]["att"]
     except Exception: pass
@@ -117,7 +118,7 @@ def main():
         elif "Not Interested" in disp: tgt = "Nurture / Not Interested"
         elif tries >= 2: tgt = "Nurture / Not Interested"
         elif any_call_out: tgt = "Attempting Contact"
-        elif strict: tgt = "Attempting Contact (message only)"
+        elif strict: tgt = "Emailed / Not Called"
         else: tgt = None
         kind = "call" if any_call_out else "msg-only" if strict else "inbound-only" if inbound_only else "never"
         g, r_, o = grp(t), reg(t), users.get(c["owner"], "(unassigned)" if not c["owner"] else "(other)")
@@ -133,7 +134,7 @@ def main():
         created = c["created"] or ""
         for lab, flag in (("A", strict), ("B", reponly)):
             if not flag: continue
-            tg = tgt if tgt else ("Attempting Contact (message only)" if lab == "A" else None)
+            tg = tgt if tgt else ("Emailed / Not Called" if lab == "A" else None)
             if lab == "B" and not any_call_out and not (rep_email or rep_sms): tg = None
             if tg:
                 X[f"target_{lab}"][tg] += 1; X[f"target_{lab}_group"][f"{tg} | {g}"] += 1; X[f"target_{lab}_region"][f"{tg} | {r_}"] += 1; X[f"target_{lab}_owner"][f"{tg} | {o}"] += 1
