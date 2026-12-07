@@ -17,6 +17,7 @@ STALE_DAYS = int(os.environ.get("C5_STALE_DAYS", "7"))
 INTERESTED_DAYS = int(os.environ.get("C5_INTERESTED_DAYS", "2"))
 ATTEMPT_DAYS = int(os.environ.get("C5_ATTEMPT_DAYS", "2"))
 CATCHUP_DAYS = int(os.environ.get("C5_CATCHUP_DAYS", "7"))
+SKIP_NOPHONE = os.environ.get("C5_SKIP_NOPHONE", "0") == "1"      # GP-4: never create/move/re-assert cards for contacts with no phone (OFF until approved)
 BASELINE_SUPPRESS = os.environ.get("C5_BASELINE_SUPPRESS", "1") != "0"
 STATE_F = os.path.join(ROOT, "data", "c5_state.json"); SEED_F = os.path.join(ROOT, "data", "c5_seed.json")
 OUT_D = os.path.join(ROOT, "out"); os.makedirs(OUT_D, exist_ok=True)
@@ -66,6 +67,14 @@ def iso(s):
 def pdate(s):
     try: return dt.datetime.strptime((s or "")[:10], "%Y-%m-%d").date()
     except Exception: return None
+def has_phone(c):
+    """True if the contact has at least one 10-digit (NANP) or longer phone in phone/additionalPhones."""
+    ps = [c.get("phone")] + [x.get("phone") if isinstance(x, dict) else x for x in (c.get("additionalPhones") or [])]
+    for p in ps:
+        d = re.sub(r"\D", "", p or "")
+        if len(d) == 11 and d[0] == "1": d = d[1:]
+        if len(d) >= 10 and len(set(d)) > 1: return True
+    return False
 def norm(s): return re.sub(r'\s+', ' ', (s or '').strip().lower())
 def e164(p):
     g = re.sub(r'\D', '', p or '')
@@ -437,6 +446,9 @@ def main():
         if "_err" in c: NOTES["affected contact unreadable (deleted/merged?)"] += 1; continue
         contact = c.get("contact") or {}
         o = opp_of(cid)
+        if SKIP_NOPHONE and not has_phone(contact):
+            NOTES["no-phone contact: card not created/moved (tags + fields only)"] += 1
+            apply_contact(cid, t, contact, "(skipped)"); continue
         fs = apply_opp(cid, t, o, contact, "loan changed")
         apply_contact(cid, t, contact, fs)
 
@@ -467,6 +479,7 @@ def main():
         want = t['stage']
         o = live.get(cid) or opp_of(cid)
         if not o: NOTES["asserted card missing (deleted?) - not recreated"] += 1; continue
+        if SKIP_NOPHONE and not has_phone(o.get("contact") or {}): NOTES["no-phone contact: re-assert skipped"] += 1; continue
         cur = SNAME.get(o["pipelineStageId"], "?")
         if cur != want:
             body = {"pipelineStageId": STG[want], "status": OSTAT[want]}
@@ -514,6 +527,7 @@ def main():
     for cid in sorted(two):
         o = opp_of(cid)
         if not o or o.get("status") != "open": continue
+        if SKIP_NOPHONE and not has_phone(o.get("contact") or {}): continue
         cur = SNAME.get(o["pipelineStageId"], "?")
         if cur in ("New Lead", "Attempting Contact"):
             MOVES[(cur, "Nurture / Not Interested")] += 1; CNT["nurture_moves"] += 1; CNT["cards_updated"] += 1
