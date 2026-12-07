@@ -1,0 +1,25 @@
+name: GP-6 LIVE New Lead moves (Caleb approved t34u)
+# Manual only. One PUT per card, rate-limited, resumable (re-reads New Lead each run), stops at the 20k daily quota floor.
+on:
+  workflow_dispatch:
+    inputs:
+      rate: {description: "requests per second", default: "8.5"}
+permissions:
+  contents: read
+concurrency: {group: gp6-move, cancel-in-progress: false}
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move cards (LIVE)
+        env:
+          GHL_API_TOKEN: ${{ secrets.GHL_API_TOKEN }}
+          GP6_RATE: ${{ github.event.inputs.rate }}
+        run: python3 gp6/mover.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gp6-moves-${{ github.run_id }}
+          path: out/gp6_moves_result.json
