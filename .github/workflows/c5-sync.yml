@@ -1,5 +1,5 @@
 name: C5 hourly Nexys sync
-# Manual runs are dry by default (dry_run=1). Scheduled runs are live. Hourly cron enabled Dec 7 after the live pilot verified (Caleb approved).
+# Manual runs are dry by default (dry_run=1). Scheduled runs are live. Hourly cron enabled Dec 7 after the live pilot verified (Caleb approved). Re-registered Dec 7 11:35 MT (no schedule run had fired yet).
 on:
   workflow_dispatch:
     inputs:
