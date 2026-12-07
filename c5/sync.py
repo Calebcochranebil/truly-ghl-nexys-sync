@@ -123,7 +123,7 @@ def load_state():
     return s, f
 def save_state(s):
     s["lastRun"] = RUN_ISO; s["overwrites"] = s["overwrites"][-500:]
-    json.dump(s, open(STATE_F + ".tmp", "w"), indent=0, sort_keys=True); os.replace(STATE_F + ".tmp", STATE_F)
+    json.dump(s, open(STATE_F + ".tmp", "w"), separators=(",", ":"), sort_keys=True); os.replace(STATE_F + ".tmp", STATE_F)
 
 # ---------------- Nexys (GET only) ----------------
 def fetch_nexys():
