@@ -46,8 +46,9 @@ def main():
         if len(os_) < 100 or not m.get("startAfterId"): break
         sa = (m["startAfter"], m["startAfterId"])
     todo = [(o, plan[o]) for o in cur if o in plan]
+    order = collections.Counter(v for _, v in todo)
     if ONLY: todo = [x for x in todo if x[1] in ONLY.split(",")]
-    order = collections.Counter(v for _, v in todo); todo.sort(key=lambda x: order[x[1]])   # smallest stages first
+    EM = "5d6ca389-5f5c-4467-90e7-4311db6844ea"; todo.sort(key=lambda x: 0 if x[1] == EM else 1)   # Emailed / Not Called first (not touched by the WAVV/C5 disposition movers)
     if LIMIT: todo = todo[:LIMIT]
     if os.environ.get("GP6_CANARY"):
         k = int(os.environ["GP6_CANARY"]); seen = collections.Counter(); keep = []
@@ -56,9 +57,36 @@ def main():
         todo = keep
     log(f"open New Lead now {len(cur)}; in plan {sum(1 for o in cur if o in plan)}; not in plan (stay) {sum(1 for o in cur if o not in plan)}; to move {len(todo)}; by stage {dict(order)}; daily {daily[0]}")
     res = {}; cnt = collections.Counter()
+    STOP = os.path.join(OUT, "gp6_mover_stop"); EVERY = int(os.environ.get("GP6_RECHECK_EVERY", "250"))
+    NLSET = [set(cur)]; since = [0]; rl = threading.Lock()
+    def list_nl():
+        ids = set(); sa = None
+        while True:
+            q = f"?location_id={LOC}&pipeline_id={PID}&pipeline_stage_id={NL}&status=open&limit=100" + (f"&startAfter={sa[0]}&startAfterId={sa[1]}" if sa else "")
+            c, r = req("GET", "/opportunities/search", q=q)
+            if c != 200: return None
+            os_ = r.get("opportunities") or []
+            ids.update(o["id"] for o in os_ if o.get("pipelineStageId") == NL)
+            m = r.get("meta") or {}
+            if len(os_) < 100 or not m.get("startAfterId"): return ids
+            sa = (m["startAfter"], m["startAfterId"])
     def move(x):
-        if stop.is_set(): return x[0], x[1], "skipped"
+        if stop.is_set() or os.path.exists(STOP): stop.set(); return x[0], x[1], "skipped"
         if daily[0] is not None and daily[0] < FLOOR: stop.set(); return x[0], x[1], "skipped"
+        with rl:
+            since[0] += 1
+            refresh = since[0] >= EVERY
+            if refresh: since[0] = 0
+        if refresh:
+            ids = list_nl()
+            if ids is not None:
+                with rl: NLSET[0] = ids
+                log(f"refreshed New Lead set: {len(ids)} cards")
+        with rl: inside = x[0] in NLSET[0]
+        if not inside:
+            c, r = req("GET", f"/opportunities/{x[0]}")      # confirm individually before skipping
+            if c != 200: return x[0], x[1], "skipped-readerr"
+            if (r.get("opportunity") or {}).get("pipelineStageId") != NL: return x[0], x[1], "skipped-left-new-lead"
         c, _ = req("PUT", f"/opportunities/{x[0]}", {"pipelineStageId": x[1]})
         return x[0], x[1], c
     with cf.ThreadPoolExecutor(WORKERS) as ex:
