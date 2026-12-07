@@ -25,7 +25,7 @@ LOC = "UnRg5aucXmJAUcbB3WWh"; CO = "9fpVag16WeGGonCISl2Y"; PID = "YY0ImciSQ8wSPR
 D1 = "1AiOekPG0iPBoUBvuzvU"; D2 = "zGK0ZnmmA84GkEK0wvnp"            # Darin: trulyinvestorcap / oaktree logins
 REPS = ["LHFxZBvg1CIKDMR7XSlW", "jUew8uxxfC9r6JFZHfIu", "liQ66vFlK07Bz1829Y5V", "BB6gXQ4r9xkrFtg7M4lD",
         "3MWvdes1L1KKYymobtFS", "KgJIeoxes6CJMF8KY3hM", "v6yBpN67EjOZ54fTQ1n0", "HKLhlgJb4StATjGq8JdW"]
-STG = {"New Lead": "41474241-2c0e-45ee-8e97-853eb91c737a", "Attempting Contact": "5fbd3832-b942-41f0-95cb-a833b789bc11",
+STG = {"New Lead": "41474241-2c0e-45ee-8e97-853eb91c737a", "Emailed / Not Called": "5d6ca389-5f5c-4467-90e7-4311db6844ea", "Attempting Contact": "5fbd3832-b942-41f0-95cb-a833b789bc11",
        "Connected / Interested": "83ed2531-cb2d-499c-9522-98658b4a76f1", "Callback": "21a2fd04-d888-4195-8493-d53323af6513",
        "Nurture / Not Interested": "a7a7c14f-5778-4440-9778-a386c1bbac98", "Dead: Bad # / DNC": "936ec7bf-6666-415a-8f77-d8fd3b85fdca",
        "Active Loan": "1ca50ce9-e337-4ca7-b308-f809c0849b1e", "Funded": "d2a9f8a7-d3f3-4b5e-a748-b8dd259b7ddb",
@@ -515,7 +515,7 @@ def main():
         o = opp_of(cid)
         if not o or o.get("status") != "open": continue
         cur = SNAME.get(o["pipelineStageId"], "?")
-        if cur in ("New Lead", "Attempting Contact"):
+        if cur in ("New Lead", "Emailed / Not Called", "Attempting Contact"):
             MOVES[(cur, "Nurture / Not Interested")] += 1; CNT["nurture_moves"] += 1; CNT["cards_updated"] += 1
             gwrite("opp-update", "PUT", f"/opportunities/{o['id']}", {"pipelineStageId": STG["Nurture / Not Interested"]})
         else: NOTES[f"2-try contact left alone (card in {cur})"] += 1
