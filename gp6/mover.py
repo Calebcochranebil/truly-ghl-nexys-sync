@@ -6,7 +6,7 @@ Output: out/gp6_moves_result.json (opp ids, target, result code only)."""
 import os, sys, json, time, threading, urllib.request, urllib.error, collections, concurrent.futures as cf
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); OUT = os.path.join(ROOT, "out"); os.makedirs(OUT, exist_ok=True)
 LOC = "UnRg5aucXmJAUcbB3WWh"; PID = "YY0ImciSQ8wSPRuu9qLi"; NL = "41474241-2c0e-45ee-8e97-853eb91c737a"
-RATE = float(os.environ.get("GP6_RATE", "8.5")); FLOOR = int(os.environ.get("GP6_FLOOR", "20000")); LIMIT = int(os.environ.get("GP6_LIMIT", "0"))
+RATE = float(os.environ.get("GP6_RATE", "9.0")); FLOOR = int(os.environ.get("GP6_FLOOR", "20000")); LIMIT = int(os.environ.get("GP6_LIMIT", "0"))
 WORKERS = int(os.environ.get("GP6_WORKERS", "12")); ONLY = os.environ.get("GP6_ONLY", "")
 H = {"Authorization": "Bearer " + os.environ["GHL_API_TOKEN"], "Version": "2021-07-28", "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "truly-ghl-gp6-mover/1.0"}
 daily = [None]; lock = threading.Lock(); nxt = [time.time()]; stop = threading.Event()
@@ -57,7 +57,7 @@ def main():
         todo = keep
     log(f"open New Lead now {len(cur)}; in plan {sum(1 for o in cur if o in plan)}; not in plan (stay) {sum(1 for o in cur if o not in plan)}; to move {len(todo)}; by stage {dict(order)}; daily {daily[0]}")
     res = {}; cnt = collections.Counter()
-    STOP = os.path.join(OUT, "gp6_mover_stop"); EVERY = int(os.environ.get("GP6_RECHECK_EVERY", "250"))
+    STOP = os.path.join(OUT, "gp6_mover_stop"); EVERY = int(os.environ.get("GP6_RECHECK_EVERY", "1500")); EVERY_S = float(os.environ.get("GP6_RECHECK_S", "240")); lastref = [time.time()]; refreshing = [False]
     NLSET = [set(cur)]; since = [0]; rl = threading.Lock()
     def list_nl():
         ids = set(); sa = None
@@ -70,18 +70,18 @@ def main():
             m = r.get("meta") or {}
             if len(os_) < 100 or not m.get("startAfterId"): return ids
             sa = (m["startAfter"], m["startAfterId"])
-    def move(x):
-        if stop.is_set() or os.path.exists(STOP): stop.set(); return x[0], x[1], "skipped"
-        if daily[0] is not None and daily[0] < FLOOR: stop.set(); return x[0], x[1], "skipped"
-        with rl:
-            since[0] += 1
-            refresh = since[0] >= EVERY
-            if refresh: since[0] = 0
-        if refresh:
+    def bg_refresh():
+        while not stop.is_set():
+            time.sleep(EVERY_S)
+            if stop.is_set() or os.path.exists(STOP): return
             ids = list_nl()
             if ids is not None:
                 with rl: NLSET[0] = ids
                 log(f"refreshed New Lead set: {len(ids)} cards")
+    threading.Thread(target=bg_refresh, daemon=True).start()
+    def move(x):
+        if stop.is_set() or os.path.exists(STOP): stop.set(); return x[0], x[1], "skipped"
+        if daily[0] is not None and daily[0] < FLOOR: stop.set(); return x[0], x[1], "skipped"
         with rl: inside = x[0] in NLSET[0]
         if not inside:
             c, r = req("GET", f"/opportunities/{x[0]}")      # confirm individually before skipping
