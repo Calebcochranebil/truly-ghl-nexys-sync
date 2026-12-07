@@ -40,12 +40,14 @@ jobs:
           DARIN_MODE: roundrobin
           C5_MAX_WRITES: ${{ github.event.inputs.max_writes || '600' }}
         run: python3 c5/sync.py
-      - name: Upload run summary (aggregate counts only, no PII)
+      - name: Upload run summary + write audit (ids only, names/phones stripped)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: c5-summary-${{ github.run_id }}
-          path: out/c5_summary.json
+          path: |
+            out/c5_summary.json
+            out/c5_writes.json
           if-no-files-found: ignore
       - name: Save state (live runs only)
         if: success() && (github.event.inputs.dry_run || '0') == '0'

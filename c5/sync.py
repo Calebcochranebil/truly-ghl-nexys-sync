@@ -56,7 +56,7 @@ NOW = dt.datetime.now(dt.timezone.utc); TODAY = dt.datetime.now().date()   # TZ=
 RUN_ISO = NOW.strftime("%Y-%m-%dT%H:%M:%S.000Z")
 CNT = collections.Counter(); MOVES = collections.Counter(); STATUS = collections.Counter(); TAGADD = collections.Counter()
 TAGDEL = collections.Counter(); NOTES = collections.Counter(); OVERW = []; READS = collections.Counter(); WRITES = collections.Counter()
-H = {"daily": None, "burst": None}; STOP = [False]
+H = {"daily": None, "burst": None}; STOP = [False]; AUDIT = []
 
 def log(s): print(s, flush=True)
 def iso(s):
@@ -103,6 +103,10 @@ def gread(method, path, body=None, q=""):
 def gwrite(kind, method, path, body=None):
     """All GHL writes go through here. Dry run: count only."""
     WRITES[kind] += 1
+    def _audit(res):
+        red = {k: v for k, v in (body or {}).items() if k not in ("name", "firstName", "lastName", "phone", "email", "companyName")}
+        AUDIT.append({"kind": kind, "method": method, "path": path, "body": red, "ok": "_err" not in res and not res.get("_dry")})
+        return res
     if DRY: return {"_dry": True}
     if STOP[0]: NOTES["write skipped: cap/floor reached"] += 1; return {"_err": "stopped"}
     if sum(WRITES.values()) > MAX_WRITES or (H["daily"] is not None and H["daily"] < DAILY_FLOOR):
@@ -110,7 +114,7 @@ def gwrite(kind, method, path, body=None):
     time.sleep(0.15)
     r = _http("https://services.leadconnectorhq.com" + path, method, body, ghl_headers(), tries=4)
     if "_err" in r: NOTES[f"write error {kind} {r['_err']}"] += 1
-    return r
+    return _audit(r)
 
 # ---------------- state ----------------
 def load_state():
@@ -646,6 +650,7 @@ def main():
             "ghl_daily_remaining_at_end": H["daily"]}
     json.dump(summ, open(os.path.join(OUT_D, "c5_summary.json"), "w"), indent=1, default=str)
     log(json.dumps(summ, indent=1, default=str))
+    json.dump(AUDIT, open(os.path.join(OUT_D, "c5_writes.json"), "w"), default=str)
     if DRY: log("DRY RUN: no GHL writes made; state not saved.")
     else: save_state(S); log("state saved")
 
