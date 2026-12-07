@@ -17,6 +17,7 @@ STALE_DAYS = int(os.environ.get("C5_STALE_DAYS", "7"))
 INTERESTED_DAYS = int(os.environ.get("C5_INTERESTED_DAYS", "2"))
 ATTEMPT_DAYS = int(os.environ.get("C5_ATTEMPT_DAYS", "2"))
 CATCHUP_DAYS = int(os.environ.get("C5_CATCHUP_DAYS", "7"))
+NEWLEAD_GUARD = os.environ.get("C5_NEWLEAD_GUARD", "0") == "1"    # GP-6: keep New Lead = never contacted (OFF until Caleb approves)
 BASELINE_SUPPRESS = os.environ.get("C5_BASELINE_SUPPRESS", "1") != "0"
 STATE_F = os.path.join(ROOT, "data", "c5_state.json"); SEED_F = os.path.join(ROOT, "data", "c5_seed.json")
 OUT_D = os.path.join(ROOT, "out"); os.makedirs(OUT_D, exist_ok=True)
@@ -66,6 +67,17 @@ def iso(s):
 def pdate(s):
     try: return dt.datetime.strptime((s or "")[:10], "%Y-%m-%d").date()
     except Exception: return None
+def contact_has_history(cid, tags, att, calls_by_cid=None):
+    """GP-6 guard: True if the contact has ANY call/email/sms history. Use before putting a card in New Lead.
+    Cheap signals first (no API call); otherwise reads the contact's messages (3 export reads: Call, Email, SMS)."""
+    t = set(tags or [])
+    if cid in att or (calls_by_cid and cid in calls_by_cid): return True
+    if any(x.startswith("wavv-") or x.startswith("ramp-send") for x in t) or t & {"ramp-sent", "remind-attempt"}: return True
+    for ch in ("Call", "Email", "SMS"):
+        r = gread("GET", "/conversations/messages/export", q=f"?locationId={LOC}&channel={ch}&contactId={cid}&limit=20")
+        for m in (r.get("messages") or []):
+            if m.get("direction") == "outbound" or ch == "Call": return True
+    return False
 def norm(s): return re.sub(r'\s+', ' ', (s or '').strip().lower())
 def e164(p):
     g = re.sub(r'\D', '', p or '')
@@ -521,6 +533,15 @@ def main():
         else: NOTES[f"2-try contact left alone (card in {cur})"] += 1
 
     log(f"WAVV done: {new_calls} new calls; reads {dict(READS)}")
+    # ---- 5b. New Lead hygiene (GP-6): a card in New Lead whose contact has now been called leaves New Lead
+    if NEWLEAD_GUARD:
+        out_called = {c_ for _ts, c_, _d in calls if _ts > (cursor or "")}      # outbound calls seen since the last run
+        for cid in sorted(out_called):
+            o = opp_of(cid)
+            if not o or o.get("status") != "open" or SNAME.get(o["pipelineStageId"]) != "New Lead": continue
+            to = "Nurture / Not Interested" if att.get(cid, [0])[0] >= 2 else "Attempting Contact"
+            MOVES[("New Lead", to)] += 1; CNT["newlead_hygiene_moves"] += 1; CNT["cards_updated"] += 1
+            gwrite("opp-update", "PUT", f"/opportunities/{o['id']}", {"pipelineStageId": STG[to]})
     # ---- 6. remind-* tags (state 'sent' keeps each reminder to once per event)
     golive = iso(S.get("goLive")); sent = S["sent"]; REM = collections.Counter(); SUPP = collections.Counter(); PROJ = collections.Counter()
     pend = []                                         # (cid, tag, key, baseline-able)
